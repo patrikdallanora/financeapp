@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { datasEdicaoSerie } from '../utils/datasEdicaoSerie'
 import { useLiveQuery } from 'dexie-react-hooks'
 import {
   ArrowLeft,
@@ -892,7 +893,6 @@ cartao: lancamento.cartao,
     const alteracoes = {
       descricao: descricaoFinal,
       valor: valorFinal,
-      dataCompetencia: camposEditorLancamento.dataCompetencia,
       status: statusFinal,
       dataPagamento: statusFinal === 'pago' ? new Date().toISOString().slice(0, 10) : null,
 
@@ -914,11 +914,6 @@ cartao: lancamento.cartao,
           ? cartao?.uuid || null
           : null,
 
-      faturaRef:
-        metodoPagamentoFinal === 'cartao'
-          ? camposEditorLancamento.faturaRef
-          : null,
-
       observacoes: camposEditorLancamento.observacoes.trim(),
 
       updatedAt: agora,
@@ -930,9 +925,14 @@ cartao: lancamento.cartao,
       alteracoes.faturaFechada = false
     }
 
-    await db.transaction('rw',db.lancamentos,async()=>{for (const lancamento of relacionados) {
-      await db.lancamentos.update(lancamento.id, alteracoes)
-    }})
+    await db.transaction('rw', db.lancamentos, async () => {
+      for (const lancamento of relacionados) {
+        await db.lancamentos.update(lancamento.id, {
+          ...alteracoes,
+          ...datasEdicaoSerie(lancamento, editorLancamento, camposEditorLancamento, escopoEditorLancamento)
+        })
+      }
+    })
 
     setEditorLancamento(null)
 
