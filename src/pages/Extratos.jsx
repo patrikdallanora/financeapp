@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { datasEdicaoSerie } from '../utils/datasEdicaoSerie'
+import { comDatasDeCompra } from '../utils/dataCompra.js'
 import { useLiveQuery } from 'dexie-react-hooks'
 import {
   ArrowLeft,
+  CalendarDays,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -25,6 +27,7 @@ import { formatarDataGrupo, normalizarDataCivil } from '../utils/datas'
 import { exportarExtratoExcel } from '../utils/exportarExtratoExcel'
 import { filtrarTimelineExcel } from '../utils/filtrarTimelineExcel'
 import { resolveEntity } from '../../lib/resolveEntity.js'
+import { categoriaEhReembolso, itensParaPagamento } from '../../lib/reembolso.js'
 
 const formatarMoeda = (valor) => {
   return Number(valor || 0).toLocaleString('pt-BR', {
@@ -63,12 +66,6 @@ const valorBooleano = (valor) => {
   const texto = String(valor || '').trim().toLowerCase()
 
   return texto === 'true' || texto === 'sim' || texto === '1'
-}
-
-const categoriaEhReembolso = (categoria) => {
-  const nome = normalizarTexto(categoria?.nome)
-
-  return nome === 'reembolso' || nome === 'reembolsos'
 }
 
 const obterFiltroInicial = (filtroInicial) => {
@@ -288,7 +285,7 @@ export default function Extratos({ filtroInicial = 'todos', onVoltar }) {
 
   const lancamentos = useLiveQuery(async () => {
     const todos = await db.lancamentos.toArray()
-    return todos.filter((lancamento) => !lancamento.deletedAt)
+    return comDatasDeCompra(todos)
   }, [])
 
   const categorias = useLiveQuery(async () => {
@@ -701,19 +698,11 @@ cartao: lancamento.cartao,
     return
   }
 
-  const itensAtualizados = await db.lancamentos
-    .filter((item) => {
-      if (item.deletedAt) return false
-
-      const mesmoCartao = item.cartaoUuid && modalPagamento.cartaoUuid
-        ? item.cartaoUuid === modalPagamento.cartaoUuid
-        : Boolean(item.cartaoId && modalPagamento.cartaoId) && Number(item.cartaoId) === Number(modalPagamento.cartaoId)
-
-      return item.metodoPagamento === 'cartao' && mesmoCartao && String(item.faturaRef).slice(0, 7) === String(modalPagamento.faturaRef).slice(0, 7)
-    })
-    .toArray()
-
-  const itensDaFatura = itensAtualizados.length > 0 ? itensAtualizados : modalPagamento.itens
+  const itensDaFatura = itensParaPagamento(await db.lancamentos.toArray(), modalPagamento, categorias)
+  if (!itensDaFatura.length) {
+    alert('A fatura mudou. Abra novamente o extrato antes de pagar.')
+    return
+  }
 
   const totalFatura = itensDaFatura.reduce(
     (total, item) => total + Number(item.valor || 0),
@@ -1501,7 +1490,7 @@ const classeIconeLancamento = lancamentoPago
     <CardPremium className="overflow-hidden rounded-[20px] border-[#1C3D2E] bg-[#03130C]/90 p-0 shadow-[0_0_22px_rgba(58,242,161,0.06)]">
       <button
         onClick={() => onEditarLancamento(lancamento)}
-        className="grid min-h-[44px] w-full grid-cols-[54px_minmax(0,1fr)_18px] items-center gap-2 px-3 py-0.5 text-left active:scale-[0.995]"
+        className={`grid min-h-[44px] w-full grid-cols-[54px_minmax(0,1fr)_18px] items-center gap-2 px-3 text-left active:scale-[0.995] ${controlePorFatura ? 'py-2' : 'py-0.5'}`}
       >
         <div className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-2xl border ${classeIconeLancamento}`}>
   {lancamentoPago ? (
@@ -1566,6 +1555,14 @@ style={{
               </span>
             </button>
           </div>
+          {controlePorFatura && (
+            <span className="mt-[3px] flex items-center gap-1 text-[11px] font-semibold leading-[14px] text-[#8EE5BD]">
+              <CalendarDays size={12} aria-hidden="true" className="shrink-0" />
+              {lancamento.dataCompraExibida
+                ? <time dateTime={lancamento.dataCompraExibida}>Compra em {lancamento.dataCompraExibida.split('-').reverse().join('/')}</time>
+                : 'Data da compra indisponível'}
+            </span>
+          )}
         </div>
 
         <button

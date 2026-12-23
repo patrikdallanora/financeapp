@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { ArrowLeft, Save, Sparkles, Plus, Tags, Wallet, FileText } from 'lucide-react'
 
-import { db, criarRegistroBase, agora, gerarUUID } from '../db/database'
+import { db, criarRegistroBase, gerarUUID } from '../db/database'
+import { datasParcela, hojeCompra } from '../utils/dataCompra.js'
 import { agendarSync } from '../sync/syncManager'
 import { Botao } from '../components/Botao'
 import { CampoTexto } from '../components/CampoTexto'
@@ -36,14 +37,8 @@ const calcularFaturaAtualCartao = (dataCompetencia, cartao) => {
   if (!dataCompetencia) return ''
   if (!cartao) return dataCompetencia.slice(0, 7)
 
-  const [ano, mes, dia] = dataCompetencia.split('-').map(Number)
-  const dataBase = new Date(ano, mes - 1, 1)
-
-  if (dia > Number(cartao.diaFechamento || 31)) {
-    dataBase.setMonth(dataBase.getMonth() + 1)
-  }
-
-  return dataBase.toISOString().slice(0, 7)
+  const dia = Number(dataCompetencia.slice(8, 10))
+  return adicionarMesesFatura(dataCompetencia.slice(0, 7), dia > Number(cartao.diaFechamento || 31) ? 1 : 0)
 }
 
 const gerarOpcoesFatura = (faturaBase) => {
@@ -72,7 +67,7 @@ const formatarFatura = (faturaRef) => {
 const faturaEhAnterior = (faturaRef) => {
   if (!faturaRef) return false
 
-  const mesAtual = new Date().toISOString().slice(0, 7)
+  const mesAtual = hojeCompra().slice(0, 7)
   return faturaRef < mesAtual
 }
 
@@ -89,7 +84,7 @@ export default function Lancamento({ onVoltar, configInicial }) {
   const [usuarioId, setUsuarioId] = useState('')
   const [descricao, setDescricao] = useState('')
   const [valor, setValor] = useState('')
-  const [dataCompetencia, setDataCompetencia] = useState(agora())
+  const [dataCompetencia, setDataCompetencia] = useState(hojeCompra)
   const [metodoPagamento, setMetodoPagamento] = useState(
     configInicial?.metodoPagamento || 'pix'
   )
@@ -171,14 +166,21 @@ export default function Lancamento({ onVoltar, configInicial }) {
   }, [categorias, categoriaId])
 
   const faturaCalculada = useMemo(() => {
-    return calcularFaturaAtualCartao(dataCompetencia, cartaoSelecionado)
-  }, [dataCompetencia, cartaoSelecionado])
+    const primeira = calcularFaturaAtualCartao(dataCompetencia, cartaoSelecionado)
+    const inicial = Number(parcelaAtual)
+    return primeira && tipoLancamento === 'parcelado' && Number.isInteger(inicial) && inicial > 1 && inicial <= 999
+      ? adicionarMesesFatura(primeira, inicial - 1) : primeira
+  }, [dataCompetencia, cartaoSelecionado, tipoLancamento, parcelaAtual])
 
+  // Uma fatura escolhida manualmente prevalece sobre a sugestão.
   const faturaSelecionada = faturaRef || faturaCalculada
 
   const opcoesFatura = useMemo(() => {
-    return gerarOpcoesFatura(faturaCalculada)
-  }, [faturaCalculada])
+    if (!faturaCalculada) return []
+    const opcoes = gerarOpcoesFatura(faturaCalculada)
+    if (faturaRef && !opcoes.includes(faturaRef)) opcoes.push(faturaRef)
+    return opcoes
+  }, [faturaCalculada, faturaRef])
 
   const usuarioSelecionado = usuarioId || usuarioPadrao?.id || ''
   const lancamentoCartao = metodoPagamento === 'cartao'
@@ -252,7 +254,7 @@ const moeda = (numero) => numero.toLocaleString('pt-BR', { style: 'currency', cu
 
   const atualizarMetodo = (metodo) => {
     setMetodoPagamento(metodo)
-    if (metodo === 'cartao' && !dataCompetencia) setDataCompetencia(agora())
+    if (metodo === 'cartao' && !dataCompetencia) setDataCompetencia(hojeCompra())
 
     if (metodo !== 'cartao') {
       setCartaoId('')
@@ -263,20 +265,10 @@ const moeda = (numero) => numero.toLocaleString('pt-BR', { style: 'currency', cu
   const atualizarCartao = (id) => {
     setCartaoId(id)
 
-    const cartao = cartoes?.find((item) => item.id === Number(id))
-    const fatura = calcularFaturaAtualCartao(dataCompetencia, cartao)
-
-    setFaturaRef(fatura)
+    setFaturaRef('')
   }
 
-  const atualizarDataCompetencia = (data) => {
-    setDataCompetencia(data)
-
-    if (metodoPagamento === 'cartao') {
-      const fatura = calcularFaturaAtualCartao(data, cartaoSelecionado)
-      setFaturaRef(fatura)
-    }
-  }
+  const atualizarDataCompetencia = setDataCompetencia
 
   const selecionarSugestao = (sugestao) => {
     setDescricao(sugestao.descricao || '')
@@ -304,7 +296,7 @@ const moeda = (numero) => numero.toLocaleString('pt-BR', { style: 'currency', cu
     if (!usuarioSelecionado) return 'Selecione o usuário.'
     if (!descricao.trim()) return 'Informe a descrição.'
     if (!moedaParaNumero(valor)) return 'Informe um valor válido.'
-    if (!dataCompetencia) return 'Informe a data de competência.'
+    if (!dataCompetencia) return lancamentoCartao ? 'Informe a data da compra.' : 'Informe a data de competência.'
     if (!categoriaSelecionada) return 'Selecione uma categoria.'
     if (subcategoriaId && !subcategoriasFiltradas.some(item => item.id === Number(subcategoriaId))) return 'Selecione uma subcategoria desta categoria.'
 
@@ -392,14 +384,15 @@ const subcategoria = subcategorias?.find(
     const offset = parcela - atual
     const pagoRetroativo = parcela < atual
     const valorParcela = valoresParcelas[parcela - 1]
+    const datas = datasParcela(dataCompetencia, lancamentoCartao, parcela, atual)
 
     await db.lancamentos.add({
       ...criarRegistroBase(),
       ...base,
       valor: valorParcela,
       status: pagoRetroativo ? 'pago' : 'pendente',
-      dataPagamento: pagoRetroativo ? adicionarMeses(dataCompetencia, offset) : null,
-      dataCompetencia: adicionarMeses(dataCompetencia, offset),
+      dataPagamento: pagoRetroativo ? datas.dataCompetencia : null,
+      ...datas,
       faturaRef:
         metodoPagamento === 'cartao'
           ? adicionarMesesFatura(faturaSelecionada, offset)
@@ -497,6 +490,7 @@ const subcategoria = subcategorias?.find(
       <section className="ln-secao"><h2><Wallet size={18} />{tipo === 'receita' ? 'Recebimento' : 'Pagamento'}</h2>
         <div className="ln-opcoes" aria-label="Forma de pagamento">{[{id:'pix',nome:'PIX'}, {id:'dinheiro',nome:'Dinheiro'}, ...(tipo === 'despesa' ? [{id:'cartao',nome:'Cartão'}] : [])].map(m => <button key={m.id} aria-pressed={metodoPagamento === m.id} onClick={() => atualizarMetodo(m.id)}>{m.nome}</button>)}</div>
         {lancamentoCartao ? <>
+          <div className="ln-espaco"><CampoTexto label="Data da compra" value={dataCompetencia} onChange={atualizarDataCompetencia} type="date" /></div>
           <div className="ln-grade ln-espaco">
             <label><span className="ln-label">Cartão</span><select aria-label="Cartão" value={cartaoId} onChange={e => atualizarCartao(e.target.value)}><option value="">Selecione</option>{cartoes.map(c => <option key={c.id} value={c.id}>{c.nome}{c.bandeira ? ` · ${c.bandeira}` : ''}</option>)}</select></label>
             <label><span className="ln-label">Fatura</span><select aria-label="Fatura" value={faturaSelecionada} onChange={e => setFaturaRef(e.target.value)}>{opcoesFatura.map(f => <option key={f} value={f}>{formatarFatura(f)}</option>)}</select></label>
